@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 import re
+import time
 from threading import Lock
 from flask import Flask, Response, jsonify, redirect, request, session
 from telethon import TelegramClient
@@ -25,17 +26,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSIONS_DIR = os.path.join(BASE_DIR, "sessions")
 os.makedirs(SESSIONS_DIR, exist_ok=True)
 
-# Bộ nhớ tạm lưu trạng thái OTP cho từng phiên trình duyệt
+# Bộ nhớ tạm lưu trạng thái OTP và cache thông tin acc
 pending_auth = {}
-auth_lock = Lock()
-
-# Event loop dùng chung cho Telethon
-loop = asyncio.new_event_loop()
-asyncio.set_event_loop(loop)
+account_cache = {}
+cache_lock = Lock()
+CACHE_TTL_SECONDS = 120
 
 
-def run_async(coro):
-    return loop.run_until_complete(coro)
+def run_async_timeout(coro, timeout: float = 12.0):
+    async def _runner():
+        return await asyncio.wait_for(coro, timeout=timeout)
+
+    return asyncio.run(_runner())
 
 
 def normalize_phone(raw: str) -> str:
@@ -114,28 +116,46 @@ def find_any_saved_session():
 
 
 async def fetch_full_account_info(api_id: int, api_hash: str, string_session: str, phone: str):
-    client = TelegramClient(StringSession(string_session), api_id, api_hash)
+    client = TelegramClient(
+        StringSession(string_session),
+        api_id,
+        api_hash,
+        connection_retries=1,
+        request_retries=1,
+        timeout=8,
+    )
     await client.connect()
     try:
         if not await client.is_user_authorized():
             return None
         me = await client.get_me()
-        full_user = await client(GetFullUserRequest(me))
         bio = ""
         try:
+            full_user = await asyncio.wait_for(client(GetFullUserRequest(me)), timeout=4)
             bio = getattr(full_user.full_user, "about", "") or ""
         except Exception:
             bio = ""
 
-        dialogs = await client.get_dialogs(limit=200)
-        groups_count = sum(1 for d in dialogs if d.is_group)
-        channels_count = sum(1 for d in dialogs if d.is_channel and not d.is_group)
-        users_count = sum(1 for d in dialogs if d.is_user)
+        groups_count = 0
+        channels_count = 0
+        users_count = 0
+        dialogs_total = 0
+        try:
+            dialogs = await asyncio.wait_for(client.get_dialogs(limit=100), timeout=5)
+            dialogs_total = len(dialogs)
+            groups_count = sum(1 for d in dialogs if d.is_group)
+            channels_count = sum(1 for d in dialogs if d.is_channel and not d.is_group)
+            users_count = sum(1 for d in dialogs if d.is_user)
+        except Exception:
+            pass
 
-        avatar_bytes = await client.download_profile_photo(me, file=bytes)
         avatar_b64 = ""
-        if avatar_bytes:
-            avatar_b64 = "data:image/jpeg;base64," + base64.b64encode(avatar_bytes).decode("ascii")
+        try:
+            avatar_bytes = await asyncio.wait_for(client.download_profile_photo(me, file=bytes), timeout=5)
+            if avatar_bytes:
+                avatar_b64 = "data:image/jpeg;base64," + base64.b64encode(avatar_bytes).decode("ascii")
+        except Exception:
+            avatar_b64 = ""
 
         return {
             "id": me.id,
@@ -147,47 +167,37 @@ async def fetch_full_account_info(api_id: int, api_hash: str, string_session: st
             "premium": bool(getattr(me, "premium", False)),
             "verified": bool(getattr(me, "verified", False)),
             "dc_id": getattr(getattr(client.session, "dc_id", None), "real", None) or getattr(client.session, "dc_id", None),
-            "dialogs_total": len(dialogs),
+            "dialogs_total": dialogs_total,
             "groups_count": groups_count,
             "channels_count": channels_count,
             "users_count": users_count,
             "avatar": avatar_b64,
         }
     finally:
-        await client.disconnect()
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
 
 
-def try_auto_login_session():
+def ensure_session_loaded():
     if session.get("logged_in") and session.get("session_string") and session.get("api_id") and session.get("api_hash"):
         return True
 
-    saved_phone = request.cookies.get("vip_phone") or session.get("pending_phone") or ""
-    record = load_session_disk(normalize_phone(saved_phone)) if saved_phone else None
+    saved_phone = normalize_phone(request.cookies.get("vip_phone") or session.get("pending_phone") or "")
+    record = load_session_disk(saved_phone) if saved_phone else None
     if not record:
         record = find_any_saved_session()
     if not record:
         return False
 
-    try:
-        info = run_async(
-            fetch_full_account_info(
-                record["api_id"],
-                record["api_hash"],
-                record["session_string"],
-                saved_phone or "",
-            )
-        )
-        if not info:
-            return False
-        session["logged_in"] = True
-        session["api_id"] = record["api_id"]
-        session["api_hash"] = record["api_hash"]
-        session["session_string"] = record["session_string"]
-        session["phone"] = info["phone"]
-        session["user"] = info
-        return True
-    except Exception:
-        return False
+    session["logged_in"] = True
+    session["api_id"] = record["api_id"]
+    session["api_hash"] = record["api_hash"]
+    session["session_string"] = record["session_string"]
+    if saved_phone:
+        session["phone"] = saved_phone
+    return True
 
 
 INDEX_HTML = r"""<!DOCTYPE html>
@@ -218,7 +228,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     </script>
     <style>
         #pageLoader {
-            transition: opacity 0.4s ease, visibility 0.4s ease;
+            transition: opacity 0.35s ease, visibility 0.35s ease;
         }
         #pageLoader.loader-hidden {
             opacity: 0;
@@ -535,11 +545,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
         (function () {
             const STORAGE_KEY = 'tool_telegram_vip_api';
             const pageLoader = document.getElementById('pageLoader');
-            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 260);
+            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 200);
             if (document.readyState === 'complete') hideLoader();
             else {
                 window.addEventListener('load', hideLoader);
-                setTimeout(() => pageLoader.classList.add('loader-hidden'), 1400);
+                setTimeout(() => pageLoader.classList.add('loader-hidden'), 1200);
             }
 
             const loginForm = document.getElementById('loginForm');
@@ -572,7 +582,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 toast.textContent = msg;
                 toast.classList.remove('translate-y-4', 'opacity-0');
                 clearTimeout(toastTimer);
-                toastTimer = setTimeout(() => toast.classList.add('translate-y-4', 'opacity-0'), 2600);
+                toastTimer = setTimeout(() => toast.classList.add('translate-y-4', 'opacity-0'), 2800);
             }
 
             function normalizePhone(raw) {
@@ -729,7 +739,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     showToast(data.message || 'Đăng nhập thành công!');
                     setTimeout(() => {
                         window.location.href = data.redirect || '/dashboard.html';
-                    }, 450);
+                    }, 350);
                 } catch (_) {
                     showToast('Lỗi kết nối tới server main.py.');
                 } finally {
@@ -780,7 +790,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </script>
     <style>
         #pageLoader {
-            transition: opacity 0.4s ease, visibility 0.4s ease;
+            transition: opacity 0.35s ease, visibility 0.35s ease;
         }
         #pageLoader.loader-hidden {
             opacity: 0;
@@ -857,7 +867,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="text-center">
             <div class="font-bold text-base tracking-tight text-zinc-950">Tool Telegram VIP</div>
-            <div class="text-xs font-mono text-zinc-500 mt-0.5">Đang tải thông tin tài khoản...</div>
+            <div id="loaderMsg" class="text-xs font-mono text-zinc-500 mt-0.5">Đang tải thông tin tài khoản...</div>
         </div>
         <div class="w-40 h-1 rounded-full bg-zinc-100 overflow-hidden">
             <div class="loader-track-fill h-full w-2/3 rounded-full bg-blue-600"></div>
@@ -957,6 +967,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <main class="relative flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
         <div class="ambient-hero pointer-events-none fixed inset-x-0 top-0 h-[560px] -z-20"></div>
         <div class="hero-grid pointer-events-none fixed inset-x-0 top-16 h-[420px] -z-10"></div>
+
+        <!-- Warning Banner if API timeout/error -->
+        <div id="errorBanner" class="hidden rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
+            <div class="flex items-center gap-2.5">
+                <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+                <span id="errorBannerText">Không thể đồng bộ trực tiếp với Telegram lúc này.</span>
+            </div>
+            <div class="flex items-center gap-2">
+                <button id="retryBannerBtn" type="button" class="px-3 py-1.5 rounded-lg bg-zinc-950 text-white text-xs font-semibold">Thử lại</button>
+                <a href="/index.html" class="px-3 py-1.5 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold">Đăng nhập lại</a>
+            </div>
+        </div>
 
         <!-- Quick Switcher Tabs -->
         <div class="flex flex-wrap items-center gap-2">
@@ -1117,7 +1139,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
         (function () {
             const pageLoader = document.getElementById('pageLoader');
-            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 240);
+            const errorBanner = document.getElementById('errorBanner');
+            const errorBannerText = document.getElementById('errorBannerText');
+            let loaderDone = false;
+
+            const hideLoader = () => {
+                if (loaderDone) return;
+                loaderDone = true;
+                pageLoader.classList.add('loader-hidden');
+            };
+
+            // Hard fallback: không bao giờ kẹt loader quá 3.5s
+            const hardFallback = setTimeout(hideLoader, 3500);
 
             // Drawer
             const sidebar = document.getElementById('sidebar');
@@ -1140,7 +1173,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             closeBtn.addEventListener('click', closeDrawer);
             overlay.addEventListener('click', closeDrawer);
 
-            // Switch Panels
             function switchPanel(panelId) {
                 document.querySelectorAll('.dash-panel').forEach(p => p.classList.toggle('hidden', p.id !== panelId));
                 document.querySelectorAll('.tab-pill').forEach(btn => {
@@ -1174,62 +1206,85 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 }
             }
 
-            async function loadAccount() {
+            function renderAccount(data) {
+                const u = data.user || {};
+                currentUserData = u;
+
+                const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Telegram User';
+                const uname = u.username ? '@' + u.username : '(không có username)';
+
+                document.getElementById('headerName').textContent = fullName;
+                document.getElementById('headerSub').textContent = `${uname} · ${u.id || ''}`;
+                document.getElementById('drawerName').textContent = fullName;
+                document.getElementById('drawerPhone').textContent = u.phone || '';
+                document.getElementById('heroName').textContent = fullName;
+                document.getElementById('heroBio').textContent = u.bio || 'Tài khoản Telegram VIP đã kết nối thành công.';
+
+                applyAvatar('headerAvatar', 'headerAvatarFallback', u.avatar);
+                applyAvatar('drawerAvatar', 'drawerAvatarFallback', u.avatar);
+                applyAvatar('heroAvatar', 'heroAvatarFallback', u.avatar);
+
+                if (u.premium) document.getElementById('badgePremium').classList.remove('hidden');
+                if (u.verified) document.getElementById('badgeVerified').classList.remove('hidden');
+
+                document.getElementById('statDialogs').textContent = u.dialogs_total ?? 0;
+                document.getElementById('statGroups').textContent = u.groups_count ?? 0;
+                document.getElementById('statChannels').textContent = u.channels_count ?? 0;
+                document.getElementById('statUsers').textContent = u.users_count ?? 0;
+
+                document.getElementById('infoId').textContent = u.id ?? '—';
+                document.getElementById('infoPhone').textContent = u.phone || '—';
+                document.getElementById('infoUsername').textContent = uname;
+                document.getElementById('infoFullName').textContent = fullName;
+                document.getElementById('infoApiId').textContent = data.api_id ?? '—';
+                document.getElementById('infoDc').textContent = u.dc_id ?? '—';
+            }
+
+            async function loadAccount(refresh = false) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 8500);
                 try {
-                    const res = await fetch('/api/me');
-                    if (!res.ok) {
+                    const url = refresh ? '/api/me?refresh=1' : '/api/me';
+                    const res = await fetch(url, { signal: controller.signal });
+                    if (res.status === 401) {
                         window.location.href = '/index.html';
                         return;
                     }
                     const data = await res.json();
-                    const u = data.user || {};
-                    currentUserData = u;
-
-                    const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Telegram User';
-                    const uname = u.username ? '@' + u.username : '(không có username)';
-
-                    document.getElementById('headerName').textContent = fullName;
-                    document.getElementById('headerSub').textContent = `${uname} · ${u.id || ''}`;
-                    document.getElementById('drawerName').textContent = fullName;
-                    document.getElementById('drawerPhone').textContent = u.phone || '';
-                    document.getElementById('heroName').textContent = fullName;
-                    document.getElementById('heroBio').textContent = u.bio || 'Tài khoản Telegram VIP đã kết nối thành công.';
-
-                    applyAvatar('headerAvatar', 'headerAvatarFallback', u.avatar);
-                    applyAvatar('drawerAvatar', 'drawerAvatarFallback', u.avatar);
-                    applyAvatar('heroAvatar', 'heroAvatarFallback', u.avatar);
-
-                    if (u.premium) document.getElementById('badgePremium').classList.remove('hidden');
-                    if (u.verified) document.getElementById('badgeVerified').classList.remove('hidden');
-
-                    document.getElementById('statDialogs').textContent = u.dialogs_total ?? 0;
-                    document.getElementById('statGroups').textContent = u.groups_count ?? 0;
-                    document.getElementById('statChannels').textContent = u.channels_count ?? 0;
-                    document.getElementById('statUsers').textContent = u.users_count ?? 0;
-
-                    document.getElementById('infoId').textContent = u.id ?? '—';
-                    document.getElementById('infoPhone').textContent = u.phone || '—';
-                    document.getElementById('infoUsername').textContent = uname;
-                    document.getElementById('infoFullName').textContent = fullName;
-                    document.getElementById('infoApiId').textContent = data.api_id ?? '—';
-                    document.getElementById('infoDc').textContent = u.dc_id ?? '—';
-                } catch (_) {
-                    window.location.href = '/index.html';
+                    if (!res.ok || !data.ok) {
+                        errorBanner.classList.remove('hidden');
+                        errorBannerText.textContent = data.message || 'Không thể tải thông tin tài khoản.';
+                        return;
+                    }
+                    errorBanner.classList.add('hidden');
+                    renderAccount(data);
+                } catch (err) {
+                    errorBanner.classList.remove('hidden');
+                    errorBannerText.textContent = err?.name === 'AbortError'
+                        ? 'Kết nối Telegram bị timeout (Render phản hồi chậm). Bấm Thử lại.'
+                        : 'Lỗi tải thông tin tài khoản.';
                 } finally {
-                    hideLoader();
+                    clearTimeout(timer);
+                    clearTimeout(hardFallback);
+                    setTimeout(hideLoader, 160);
                 }
             }
 
             async function logout() {
-                await fetch('/api/logout', { method: 'POST' });
+                await fetch('/api/logout', { method: 'POST' }).catch(() => {});
                 window.location.href = '/index.html';
             }
             document.getElementById('logoutBtn').addEventListener('click', logout);
             document.getElementById('drawerLogoutBtn').addEventListener('click', logout);
+            document.getElementById('retryBannerBtn').addEventListener('click', () => {
+                pageLoader.classList.remove('loader-hidden');
+                loaderDone = false;
+                loadAccount(true);
+            });
 
             document.getElementById('reloadInfoBtn').addEventListener('click', () => {
                 toast('Đang làm mới thông tin acc...');
-                loadAccount();
+                loadAccount(true);
             });
             document.getElementById('copyIdBtn').addEventListener('click', () => {
                 if (!currentUserData || !currentUserData.id) return;
@@ -1237,7 +1292,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 toast('Đã sao chép User ID!');
             });
 
-            loadAccount();
+            loadAccount(false);
         })();
     </script>
 </body>
@@ -1248,14 +1303,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 @app.route("/")
 @app.route("/index.html")
 def serve_index():
-    if try_auto_login_session():
+    if ensure_session_loaded():
         return redirect("/dashboard.html")
     return Response(INDEX_HTML, mimetype="text/html; charset=utf-8")
 
 
 @app.route("/dashboard.html")
 def serve_dashboard():
-    if not try_auto_login_session():
+    if not ensure_session_loaded():
         return redirect("/index.html")
     return Response(DASHBOARD_HTML, mimetype="text/html; charset=utf-8")
 
@@ -1277,17 +1332,22 @@ def send_otp():
     api_id = int(api_id_raw)
 
     async def _send():
-        client = TelegramClient(StringSession(), api_id, api_hash)
+        client = TelegramClient(StringSession(), api_id, api_hash, connection_retries=1, timeout=10)
         await client.connect()
         try:
             sent = await client.send_code_request(phone)
             temp_session = client.session.save()
             return sent.phone_code_hash, temp_session
         finally:
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
     try:
-        phone_code_hash, temp_session = run_async(_send())
+        phone_code_hash, temp_session = run_async_timeout(_send(), timeout=15.0)
+    except asyncio.TimeoutError:
+        return jsonify({"ok": False, "message": "Kết nối Telegram quá hạn (timeout)."}), 504
     except PhoneNumberInvalidError:
         return jsonify({"ok": False, "message": "Số điện thoại Telegram không hợp lệ."}), 400
     except ApiIdInvalidError:
@@ -1297,7 +1357,7 @@ def send_otp():
     except Exception as e:
         return jsonify({"ok": False, "message": f"Lỗi kết nối Telegram: {str(e)}"}), 500
 
-    with auth_lock:
+    with cache_lock:
         pending_auth[phone] = {
             "phone": phone,
             "api_id": api_id,
@@ -1326,7 +1386,7 @@ def verify_otp():
     if not re.fullmatch(r"\d{5,6}", otp) and not password_2fa:
         return jsonify({"ok": False, "message": "Mã OTP phải gồm 5 hoặc 6 chữ số viết liền (vd: 82738)."}), 400
 
-    with auth_lock:
+    with cache_lock:
         auth = pending_auth.get(phone)
 
     if not auth:
@@ -1337,6 +1397,8 @@ def verify_otp():
             StringSession(auth["temp_session"]),
             auth["api_id"],
             auth["api_hash"],
+            connection_retries=1,
+            timeout=10,
         )
         await client.connect()
         try:
@@ -1354,10 +1416,15 @@ def verify_otp():
             final_session = client.session.save()
             return {"need_2fa": False, "session_string": final_session}
         finally:
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
     try:
-        result = run_async(_verify())
+        result = run_async_timeout(_verify(), timeout=15.0)
+    except asyncio.TimeoutError:
+        return jsonify({"ok": False, "message": "Xác minh OTP bị timeout."}), 504
     except PhoneCodeInvalidError:
         return jsonify({"ok": False, "message": "Mã OTP không đúng, vui lòng kiểm tra lại."}), 400
     except PhoneCodeExpiredError:
@@ -1377,8 +1444,9 @@ def verify_otp():
     final_session = result["session_string"]
     save_session_disk(auth["phone"], auth["api_id"], auth["api_hash"], final_session)
 
-    with auth_lock:
+    with cache_lock:
         pending_auth.pop(phone, None)
+        account_cache.pop(auth["phone"], None)
 
     session["logged_in"] = True
     session["api_id"] = auth["api_id"]
@@ -1397,34 +1465,63 @@ def verify_otp():
 
 @app.route("/api/me", methods=["GET"])
 def api_me():
-    if not try_auto_login_session():
+    if not ensure_session_loaded():
         return jsonify({"ok": False, "message": "Chưa đăng nhập."}), 401
+
+    force_refresh = request.args.get("refresh") == "1"
+    cache_key = session.get("phone") or str(session.get("api_id"))
+    now = time.time()
+
+    if not force_refresh:
+        with cache_lock:
+            cached = account_cache.get(cache_key)
+            if cached and (now - cached["ts"]) < CACHE_TTL_SECONDS:
+                return jsonify({
+                    "ok": True,
+                    "user": cached["data"],
+                    "api_id": session.get("api_id"),
+                    "cached": True,
+                })
+
     try:
-        info = run_async(
+        info = run_async_timeout(
             fetch_full_account_info(
                 session["api_id"],
                 session["api_hash"],
                 session["session_string"],
                 session.get("phone", ""),
-            )
+            ),
+            timeout=12.0,
         )
         if not info:
-            return jsonify({"ok": False, "message": "Session hết hạn."}), 401
-        session["user"] = info
+            return jsonify({"ok": False, "message": "Session hết hạn, vui lòng đăng nhập lại."}), 401
+
+        with cache_lock:
+            account_cache[cache_key] = {"ts": now, "data": info}
+
         return jsonify({
             "ok": True,
             "user": info,
             "api_id": session.get("api_id"),
+            "cached": False,
         })
+    except asyncio.TimeoutError:
+        with cache_lock:
+            cached = account_cache.get(cache_key)
+        if cached:
+            return jsonify({"ok": True, "user": cached["data"], "api_id": session.get("api_id"), "cached": True})
+        return jsonify({"ok": False, "message": "Timeout khi tải thông tin acc từ Telegram."}), 504
     except Exception as e:
         return jsonify({"ok": False, "message": f"Lỗi tải thông tin acc: {str(e)}"}), 500
 
 
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
-    phone = session.get("phone") or request.cookies.get("vip_phone") or ""
+    phone = normalize_phone(session.get("phone") or request.cookies.get("vip_phone") or "")
     if phone:
-        delete_session_disk(normalize_phone(phone))
+        delete_session_disk(phone)
+        with cache_lock:
+            account_cache.pop(phone, None)
     session.clear()
     resp = jsonify({"ok": True, "redirect": "/index.html"})
     resp.delete_cookie("vip_phone")

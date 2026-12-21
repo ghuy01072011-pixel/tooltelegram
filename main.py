@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import os
 import re
 from threading import Lock
@@ -14,9 +16,14 @@ from telethon.errors import (
     SessionPasswordNeededError,
 )
 from telethon.sessions import StringSession
+from telethon.tl.functions.users import GetFullUserRequest
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "tool-telegram-vip-secret-2026")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SESSIONS_DIR = os.path.join(BASE_DIR, "sessions")
+os.makedirs(SESSIONS_DIR, exist_ok=True)
 
 # Bộ nhớ tạm lưu trạng thái OTP cho từng phiên trình duyệt
 pending_auth = {}
@@ -40,6 +47,147 @@ def normalize_phone(raw: str) -> str:
     if not cleaned.startswith("+") and re.fullmatch(r"\d{9,15}", cleaned):
         cleaned = "+" + cleaned
     return cleaned
+
+
+def session_file_path(phone: str) -> str:
+    safe = re.sub(r"[^\d]", "", phone or "unknown")
+    digest = hashlib.sha256((phone or "").encode("utf-8")).hexdigest()[:10]
+    return os.path.join(SESSIONS_DIR, f"tg_{safe}_{digest}.session")
+
+
+def save_session_disk(phone: str, api_id: int, api_hash: str, string_session: str) -> None:
+    path = session_file_path(phone)
+    payload = f"{api_id}|{api_hash}|{string_session}".encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(base64.b64encode(payload))
+
+
+def load_session_disk(phone: str):
+    path = session_file_path(phone)
+    if not os.path.exists(path):
+        return None
+    try:
+        raw = base64.b64decode(open(path, "rb").read()).decode("utf-8")
+        parts = raw.split("|", 2)
+        if len(parts) != 3:
+            return None
+        return {
+            "api_id": int(parts[0]),
+            "api_hash": parts[1],
+            "session_string": parts[2],
+        }
+    except Exception:
+        return None
+
+
+def delete_session_disk(phone: str) -> None:
+    path = session_file_path(phone)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def find_any_saved_session():
+    if not os.path.isdir(SESSIONS_DIR):
+        return None
+    files = sorted(
+        [f for f in os.listdir(SESSIONS_DIR) if f.endswith(".session")],
+        key=lambda fn: os.path.getmtime(os.path.join(SESSIONS_DIR, fn)),
+        reverse=True,
+    )
+    for fn in files:
+        path = os.path.join(SESSIONS_DIR, fn)
+        try:
+            raw = base64.b64decode(open(path, "rb").read()).decode("utf-8")
+            parts = raw.split("|", 2)
+            if len(parts) == 3 and parts[2]:
+                return {
+                    "api_id": int(parts[0]),
+                    "api_hash": parts[1],
+                    "session_string": parts[2],
+                }
+        except Exception:
+            continue
+    return None
+
+
+async def fetch_full_account_info(api_id: int, api_hash: str, string_session: str, phone: str):
+    client = TelegramClient(StringSession(string_session), api_id, api_hash)
+    await client.connect()
+    try:
+        if not await client.is_user_authorized():
+            return None
+        me = await client.get_me()
+        full_user = await client(GetFullUserRequest(me))
+        bio = ""
+        try:
+            bio = getattr(full_user.full_user, "about", "") or ""
+        except Exception:
+            bio = ""
+
+        dialogs = await client.get_dialogs(limit=200)
+        groups_count = sum(1 for d in dialogs if d.is_group)
+        channels_count = sum(1 for d in dialogs if d.is_channel and not d.is_group)
+        users_count = sum(1 for d in dialogs if d.is_user)
+
+        avatar_bytes = await client.download_profile_photo(me, file=bytes)
+        avatar_b64 = ""
+        if avatar_bytes:
+            avatar_b64 = "data:image/jpeg;base64," + base64.b64encode(avatar_bytes).decode("ascii")
+
+        return {
+            "id": me.id,
+            "first_name": me.first_name or "",
+            "last_name": me.last_name or "",
+            "username": me.username or "",
+            "phone": "+" + (me.phone or phone.lstrip("+")),
+            "bio": bio,
+            "premium": bool(getattr(me, "premium", False)),
+            "verified": bool(getattr(me, "verified", False)),
+            "dc_id": getattr(getattr(client.session, "dc_id", None), "real", None) or getattr(client.session, "dc_id", None),
+            "dialogs_total": len(dialogs),
+            "groups_count": groups_count,
+            "channels_count": channels_count,
+            "users_count": users_count,
+            "avatar": avatar_b64,
+        }
+    finally:
+        await client.disconnect()
+
+
+def try_auto_login_session():
+    if session.get("logged_in") and session.get("session_string") and session.get("api_id") and session.get("api_hash"):
+        return True
+
+    saved_phone = request.cookies.get("vip_phone") or session.get("pending_phone") or ""
+    record = load_session_disk(normalize_phone(saved_phone)) if saved_phone else None
+    if not record:
+        record = find_any_saved_session()
+    if not record:
+        return False
+
+    try:
+        info = run_async(
+            fetch_full_account_info(
+                record["api_id"],
+                record["api_hash"],
+                record["session_string"],
+                saved_phone or "",
+            )
+        )
+        if not info:
+            return False
+        session["logged_in"] = True
+        session["api_id"] = record["api_id"]
+        session["api_hash"] = record["api_hash"]
+        session["session_string"] = record["session_string"]
+        session["phone"] = info["phone"]
+        session["user"] = info
+        return True
+    except Exception:
+        return False
 
 
 INDEX_HTML = r"""<!DOCTYPE html>
@@ -167,7 +315,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 </h1>
 
                 <p class="text-sm sm:text-base text-zinc-600 leading-relaxed">
-                    Nhập SĐT, <span class="font-mono text-zinc-900 font-medium">api_id</span> và <span class="font-mono text-zinc-900 font-medium">api_hash</span> để nhận mã OTP. Sau khi xác minh mã dạng liền nhau (vd: <span class="font-mono text-zinc-900 font-semibold">82738</span>), hệ thống tự chuyển thẳng vào <span class="font-mono text-zinc-900 font-medium">dashboard.html</span>.
+                    Nhập SĐT, <span class="font-mono text-zinc-900 font-medium">api_id</span> và <span class="font-mono text-zinc-900 font-medium">api_hash</span> để nhận mã OTP. Sau khi xác minh mã dạng liền nhau (vd: <span class="font-mono text-zinc-900 font-semibold">82738</span>), hệ thống tự lưu session và chuyển thẳng vào <span class="font-mono text-zinc-900 font-medium">dashboard.html</span>.
                 </p>
 
                 <!-- Step Indicator -->
@@ -289,7 +437,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                         <div class="flex items-center justify-between pt-0.5 text-xs">
                             <label class="inline-flex items-center gap-2 text-zinc-600 cursor-pointer select-none">
                                 <input id="rememberCheck" type="checkbox" checked class="rounded border-zinc-300 text-blue-600 focus:ring-blue-500">
-                                <span>Lưu tạm trên trình duyệt</span>
+                                <span>Tự động lưu session đăng nhập</span>
                             </label>
                             <button id="clearBtn" type="button" class="font-medium text-zinc-500 hover:text-rose-600 transition">
                                 Xoá dữ liệu
@@ -342,7 +490,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
                             </div>
                         </div>
 
-                        <!-- 2FA Password (chỉ hiện khi Telegram yêu cầu) -->
                         <div id="twoFactorBox" class="hidden">
                             <div class="flex items-center justify-between mb-1.5">
                                 <label for="password2fa" class="text-xs font-semibold text-zinc-800">
@@ -388,7 +535,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         (function () {
             const STORAGE_KEY = 'tool_telegram_vip_api';
             const pageLoader = document.getElementById('pageLoader');
-            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 280);
+            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 260);
             if (document.readyState === 'complete') hideLoader();
             else {
                 window.addEventListener('load', hideLoader);
@@ -465,7 +612,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
             apiIdInput.addEventListener('input', () => {
                 apiIdInput.value = apiIdInput.value.replace(/\D/g, '');
             });
-            // Giữ OTP dạng liền nhau (vd: 82738), loại bỏ khoảng trắng và ký tự không phải số
             otpInput.addEventListener('input', () => {
                 otpInput.value = otpInput.value.replace(/\D/g, '').slice(0, 6);
             });
@@ -592,7 +738,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 }
             });
 
-            // Khôi phục dữ liệu đã lưu tạm
             try {
                 const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
                 if (saved) {
@@ -609,12 +754,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 
 DASHBOARD_HTML = r"""<!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" class="scroll-smooth">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard - Tool Telegram VIP</title>
+    <meta name="theme-color" content="#ffffff">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -633,6 +779,22 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         };
     </script>
     <style>
+        #pageLoader {
+            transition: opacity 0.4s ease, visibility 0.4s ease;
+        }
+        #pageLoader.loader-hidden {
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+        }
+        @keyframes loaderBar {
+            0% { transform: translateX(-100%); }
+            55% { transform: translateX(10%); }
+            100% { transform: translateX(100%); }
+        }
+        .loader-track-fill {
+            animation: loaderBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
         @keyframes pulseDot {
             0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
             50% { opacity: 0.75; transform: scale(0.95); box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
@@ -642,102 +804,440 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         }
         .ambient-hero {
             background-image:
-                radial-gradient(60% 55% at 18% 0%, rgba(37, 99, 235, 0.10), transparent 70%),
-                radial-gradient(50% 50% at 85% 10%, rgba(14, 165, 233, 0.10), transparent 70%);
+                radial-gradient(60% 55% at 18% 0%, rgba(37, 99, 235, 0.12), transparent 70%),
+                radial-gradient(50% 50% at 85% 10%, rgba(14, 165, 233, 0.13), transparent 70%);
+        }
+        .hero-grid {
+            background-image:
+                linear-gradient(to right, rgba(24, 24, 27, 0.04) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(24, 24, 27, 0.04) 1px, transparent 1px);
+            background-size: 36px 36px;
+            mask-image: linear-gradient(to bottom, rgba(0,0,0,0.85), transparent 92%);
+            -webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,0.85), transparent 92%);
+        }
+        .card-frame {
+            box-shadow: 0 20px 50px -24px rgba(15, 23, 42, 0.20), 0 0 0 1px rgba(228, 228, 231, 0.9);
         }
         .cta-glow {
             background: radial-gradient(80% 120% at 90% 0%, rgba(37, 99, 235, 0.35), transparent 60%),
                         radial-gradient(60% 100% at 10% 100%, rgba(14, 165, 233, 0.22), transparent 60%),
                         linear-gradient(135deg, #09090b 0%, #18181b 55%, #0f172a 100%);
         }
+        .burger-btn {
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            border: 1px solid #e4e4e7;
+            background: #ffffff;
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 4.5px;
+            transition: background-color 0.2s ease, border-color 0.2s ease;
+        }
+        .burger-line {
+            height: 2px;
+            border-radius: 999px;
+            background: #09090b;
+            transition: transform 0.28s ease, opacity 0.2s ease, width 0.24s ease, background-color 0.2s ease;
+        }
+        .burger-btn.is-open .burger-line:nth-child(1) { transform: translateY(6.5px) rotate(45deg); width: 17px !important; background: #2563eb; }
+        .burger-btn.is-open .burger-line:nth-child(2) { opacity: 0; }
+        .burger-btn.is-open .burger-line:nth-child(3) { transform: translateY(-6.5px) rotate(-45deg); width: 17px !important; background: #2563eb; }
     </style>
 </head>
 
-<body class="bg-white text-zinc-900 font-sans antialiased min-h-screen flex flex-col">
-    <div class="ambient-hero pointer-events-none fixed inset-x-0 top-0 h-[500px] -z-10"></div>
+<body class="bg-white text-zinc-900 font-sans antialiased min-h-screen flex flex-col overflow-x-hidden selection:bg-blue-600 selection:text-white">
 
+    <!-- Preloader -->
+    <div id="pageLoader" class="fixed inset-0 z-[100] bg-white flex flex-col items-center justify-center gap-4 px-4">
+        <div class="w-12 h-12 rounded-2xl bg-zinc-950 text-sky-400 flex items-center justify-center text-xl shadow-lg">
+            <i class="fa-brands fa-telegram"></i>
+        </div>
+        <div class="text-center">
+            <div class="font-bold text-base tracking-tight text-zinc-950">Tool Telegram VIP</div>
+            <div class="text-xs font-mono text-zinc-500 mt-0.5">Đang tải thông tin tài khoản...</div>
+        </div>
+        <div class="w-40 h-1 rounded-full bg-zinc-100 overflow-hidden">
+            <div class="loader-track-fill h-full w-2/3 rounded-full bg-blue-600"></div>
+        </div>
+    </div>
+
+    <!-- Header (Nút 3 gạch + Thông tin Acc) -->
     <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-zinc-200">
-        <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
-                <span class="w-8 h-8 rounded-lg bg-zinc-950 text-sky-400 flex items-center justify-center text-sm">
-                    <i class="fa-brands fa-telegram"></i>
-                </span>
-                <span class="font-bold text-sm sm:text-[15px] tracking-tight text-zinc-950">
-                    Tool Telegram <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono text-[10px] ml-0.5">VIP</span>
-                </span>
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <button id="menuBtn" type="button" aria-label="Mở menu" aria-expanded="false" class="burger-btn shrink-0">
+                    <span class="burger-line w-[17px]"></span>
+                    <span class="burger-line w-[12px] self-start ml-[10.5px]"></span>
+                    <span class="burger-line w-[17px]"></span>
+                </button>
+
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <img id="headerAvatar" src="" alt="Avatar" class="hidden w-9 h-9 rounded-xl object-cover border border-zinc-200 shrink-0">
+                    <div id="headerAvatarFallback" class="w-9 h-9 rounded-xl bg-zinc-950 text-sky-400 flex items-center justify-center text-sm font-bold shrink-0">
+                        <i class="fa-brands fa-telegram"></i>
+                    </div>
+                    <div class="min-w-0 leading-tight">
+                        <div class="flex items-center gap-1.5">
+                            <span id="headerName" class="font-bold text-xs sm:text-sm text-zinc-950 truncate">Đang tải...</span>
+                            <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono text-[9.5px] font-semibold shrink-0">VIP</span>
+                        </div>
+                        <div id="headerSub" class="text-[11px] font-mono text-zinc-500 truncate">@username &middot; ID</div>
+                    </div>
+                </div>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2 shrink-0">
                 <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 font-mono text-[11px] text-emerald-700">
                     <span class="live-dot w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    <span>Đã kết nối</span>
+                    <span>Auto Session</span>
                 </span>
-                <button id="logoutBtn" type="button" class="px-3.5 py-1.5 rounded-lg border border-zinc-300 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 text-xs font-semibold transition">
+                <button id="logoutBtn" type="button" class="px-3 py-1.5 rounded-lg border border-zinc-300 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 text-xs font-semibold transition">
                     Đăng xuất
                 </button>
             </div>
         </div>
     </header>
 
-    <main class="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
-        <section class="cta-glow rounded-2xl p-6 sm:p-8 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-lg">
+    <!-- Drawer Overlay -->
+    <div id="overlay" class="fixed inset-0 bg-zinc-950/45 backdrop-blur-[3px] z-40 hidden"></div>
+
+    <!-- Drawer Menu (Tool Spam, Tool Rải Link, Tiện Ích, ...) -->
+    <aside id="sidebar" class="fixed top-0 left-0 h-full w-[300px] max-w-[85vw] bg-white border-r border-zinc-200 z-50 transform -translate-x-full transition-transform duration-300 ease-out flex flex-col shadow-2xl">
+        <div class="cta-glow px-4 py-4 text-white flex items-center justify-between gap-2 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <img id="drawerAvatar" src="" alt="Avatar" class="hidden w-10 h-10 rounded-xl object-cover border border-white/25 shrink-0">
+                <div id="drawerAvatarFallback" class="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-lg text-sky-300 shrink-0">
+                    <i class="fa-brands fa-telegram"></i>
+                </div>
+                <div class="min-w-0 leading-tight">
+                    <div id="drawerName" class="font-bold text-sm truncate">Telegram VIP</div>
+                    <div id="drawerPhone" class="text-[10.5px] font-mono text-zinc-300 truncate">+84...</div>
+                </div>
+            </div>
+            <button id="closeBtn" type="button" aria-label="Đóng menu" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition shrink-0">
+                <i class="fa-solid fa-xmark text-sm"></i>
+            </button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto px-3 py-4 space-y-4 text-sm">
             <div>
-                <div class="text-[11px] font-mono text-sky-300 uppercase tracking-wider mb-1">Dashboard VIP</div>
-                <h1 id="welcomeText" class="text-2xl sm:text-3xl font-bold tracking-tight">Xin chào, Telegram User</h1>
-                <p id="subPhoneText" class="mt-1 text-xs sm:text-sm text-zinc-300 font-mono">Đang tải thông tin phiên...</p>
+                <div class="px-2.5 mb-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-zinc-400">Chức năng VIP</div>
+                <nav class="space-y-1">
+                    <button type="button" data-panel="panel-acc" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold bg-zinc-100 text-zinc-950 text-left">
+                        <span class="w-8 h-8 rounded-lg bg-zinc-950 text-white flex items-center justify-center text-xs"><i class="fa-solid fa-user-shield"></i></span>
+                        <span class="flex-1">Thông tin Acc</span>
+                    </button>
+                    <button type="button" data-panel="panel-spam" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-zinc-700 hover:bg-zinc-50 text-left">
+                        <span class="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center text-xs"><i class="fa-solid fa-bolt"></i></span>
+                        <span class="flex-1">Tool Spam</span>
+                    </button>
+                    <button type="button" data-panel="panel-link" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-zinc-700 hover:bg-zinc-50 text-left">
+                        <span class="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center text-xs"><i class="fa-solid fa-link"></i></span>
+                        <span class="flex-1">Tool Rải Link</span>
+                    </button>
+                    <button type="button" data-panel="panel-utils" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-zinc-700 hover:bg-zinc-50 text-left">
+                        <span class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center text-xs"><i class="fa-solid fa-toolbox"></i></span>
+                        <span class="flex-1">Tiện Ích</span>
+                    </button>
+                </nav>
             </div>
-            <div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-mono text-emerald-300 self-start sm:self-center">
-                <span class="live-dot w-2 h-2 rounded-full bg-emerald-400"></span>
-                <span>SESSION ACTIVE</span>
+        </div>
+
+        <div class="p-3.5 border-t border-zinc-200 bg-zinc-50">
+            <button id="drawerLogoutBtn" type="button" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
+                Đăng xuất &amp; Xoá Session
+            </button>
+        </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="relative flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
+        <div class="ambient-hero pointer-events-none fixed inset-x-0 top-0 h-[560px] -z-20"></div>
+        <div class="hero-grid pointer-events-none fixed inset-x-0 top-16 h-[420px] -z-10"></div>
+
+        <!-- Quick Switcher Tabs -->
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-panel="panel-acc" class="tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-950 text-white transition">Thông tin Acc</button>
+            <button type="button" data-panel="panel-spam" class="tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition">Tool Spam</button>
+            <button type="button" data-panel="panel-link" class="tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition">Tool Rải Link</button>
+            <button type="button" data-panel="panel-utils" class="tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition">Tiện Ích</button>
+        </div>
+
+        <!-- PANEL 1: FULL ACC INFO -->
+        <section id="panel-acc" class="dash-panel space-y-6">
+            <div class="cta-glow card-frame rounded-2xl p-6 sm:p-8 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
+                <div class="flex items-center gap-4 min-w-0">
+                    <img id="heroAvatar" src="" alt="Avatar" class="hidden w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white/25 shadow-lg shrink-0">
+                    <div id="heroAvatarFallback" class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white/12 border border-white/20 flex items-center justify-center text-3xl text-sky-300 shrink-0">
+                        <i class="fa-brands fa-telegram"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2 mb-1">
+                            <span class="px-2 py-0.5 rounded bg-white/12 border border-white/15 font-mono text-[10px] text-sky-300 uppercase">Full Account Info</span>
+                            <span id="badgePremium" class="hidden px-2 py-0.5 rounded bg-amber-400/20 border border-amber-300/40 font-mono text-[10px] text-amber-200">Premium</span>
+                            <span id="badgeVerified" class="hidden px-2 py-0.5 rounded bg-emerald-400/20 border border-emerald-300/40 font-mono text-[10px] text-emerald-200">Verified</span>
+                        </div>
+                        <h1 id="heroName" class="text-2xl sm:text-3xl font-bold tracking-tight truncate">Đang tải...</h1>
+                        <p id="heroBio" class="mt-1 text-xs sm:text-sm text-zinc-300 line-clamp-2"></p>
+                    </div>
+                </div>
+                <div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-mono text-emerald-300 shrink-0 self-start sm:self-center">
+                    <span class="live-dot w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span>SESSION SAVED</span>
+                </div>
+            </div>
+
+            <!-- Stats -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div class="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
+                    <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Tổng Dialogs</div>
+                    <div id="statDialogs" class="text-2xl font-bold font-mono text-zinc-950">0</div>
+                </div>
+                <div class="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
+                    <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Nhóm (Groups)</div>
+                    <div id="statGroups" class="text-2xl font-bold font-mono text-zinc-950">0</div>
+                </div>
+                <div class="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
+                    <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Kênh (Channels)</div>
+                    <div id="statChannels" class="text-2xl font-bold font-mono text-zinc-950">0</div>
+                </div>
+                <div class="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
+                    <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Chat riêng</div>
+                    <div id="statUsers" class="text-2xl font-bold font-mono text-zinc-950">0</div>
+                </div>
+            </div>
+
+            <!-- Full Table -->
+            <div class="card-frame rounded-2xl border border-zinc-200 bg-white overflow-hidden">
+                <div class="px-5 py-3.5 border-b border-zinc-200 bg-zinc-50 font-semibold text-xs sm:text-sm text-zinc-950">
+                    Chi tiết tài khoản Telegram
+                </div>
+                <div class="divide-y divide-zinc-100 text-xs sm:text-sm">
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">User ID</span>
+                        <span id="infoId" class="font-mono font-semibold text-zinc-950">—</span>
+                    </div>
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">Số điện thoại</span>
+                        <span id="infoPhone" class="font-mono font-semibold text-zinc-950">—</span>
+                    </div>
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">Username</span>
+                        <span id="infoUsername" class="font-mono font-semibold text-zinc-950">—</span>
+                    </div>
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">Họ &amp; Tên</span>
+                        <span id="infoFullName" class="font-semibold text-zinc-950">—</span>
+                    </div>
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">API ID</span>
+                        <span id="infoApiId" class="font-mono font-semibold text-zinc-950">—</span>
+                    </div>
+                    <div class="px-5 py-3 flex items-center justify-between gap-4">
+                        <span class="text-zinc-500">DC ID</span>
+                        <span id="infoDc" class="font-mono font-semibold text-zinc-950">—</span>
+                    </div>
+                </div>
             </div>
         </section>
 
-        <section class="grid gap-4 sm:grid-cols-3">
-            <div class="rounded-2xl border border-zinc-200 bg-white p-5">
-                <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Telegram ID</div>
-                <div id="userIdVal" class="text-lg font-bold font-mono text-zinc-950">—</div>
+        <!-- PANEL 2: TOOL SPAM -->
+        <section id="panel-spam" class="dash-panel hidden card-frame rounded-2xl border border-zinc-200 bg-white p-6 space-y-4">
+            <div class="flex items-center gap-2.5">
+                <span class="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center"><i class="fa-solid fa-bolt"></i></span>
+                <div>
+                    <h2 class="font-bold text-lg text-zinc-950">Tool Spam</h2>
+                    <p class="text-xs text-zinc-500">Cấu hình mục tiêu, nội dung và delay gửi tin nhắn.</p>
+                </div>
             </div>
-            <div class="rounded-2xl border border-zinc-200 bg-white p-5">
-                <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">Username</div>
-                <div id="usernameVal" class="text-lg font-bold font-mono text-zinc-950">—</div>
+            <div class="grid sm:grid-cols-2 gap-4">
+                <input type="text" placeholder="@username hoặc chat_id" class="px-3.5 py-2.5 rounded-xl border border-zinc-300 font-mono text-sm">
+                <input type="number" value="3" min="1" placeholder="Delay (giây)" class="px-3.5 py-2.5 rounded-xl border border-zinc-300 font-mono text-sm">
             </div>
-            <div class="rounded-2xl border border-zinc-200 bg-white p-5">
-                <div class="text-[11px] font-mono uppercase text-zinc-500 mb-1">API ID</div>
-                <div id="apiIdVal" class="text-lg font-bold font-mono text-zinc-950">—</div>
-            </div>
+            <textarea rows="4" placeholder="Nội dung tin nhắn cần gửi..." class="w-full px-3.5 py-2.5 rounded-xl border border-zinc-300 text-sm"></textarea>
+            <button type="button" onclick="toast('Đã lưu cấu hình Tool Spam (sẵn sàng gắn API gửi).')" class="px-5 py-2.5 rounded-xl bg-zinc-950 hover:bg-blue-600 text-white text-sm font-semibold transition">
+                Lưu cấu hình Spam
+            </button>
         </section>
 
-        <section class="rounded-2xl border border-zinc-200 bg-white p-5 sm:p-6 space-y-2">
-            <div class="text-xs font-semibold text-zinc-900">Chuỗi phiên (Session preview)</div>
-            <pre id="sessionPreview" class="rounded-xl bg-zinc-950 text-zinc-100 p-4 font-mono text-xs overflow-x-auto">...</pre>
+        <!-- PANEL 3: TOOL RẢI LINK -->
+        <section id="panel-link" class="dash-panel hidden card-frame rounded-2xl border border-zinc-200 bg-white p-6 space-y-4">
+            <div class="flex items-center gap-2.5">
+                <span class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center"><i class="fa-solid fa-link"></i></span>
+                <div>
+                    <h2 class="font-bold text-lg text-zinc-950">Tool Rải Link</h2>
+                    <p class="text-xs text-zinc-500">Danh sách nhóm/kênh đích và link cần rải tự động.</p>
+                </div>
+            </div>
+            <input type="url" placeholder="https://example.com" class="w-full px-3.5 py-2.5 rounded-xl border border-zinc-300 font-mono text-sm">
+            <textarea rows="4" placeholder="Mỗi dòng 1 @group hoặc link nhóm..." class="w-full px-3.5 py-2.5 rounded-xl border border-zinc-300 font-mono text-sm"></textarea>
+            <button type="button" onclick="toast('Đã lưu danh sách rải link.')" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition">
+                Lưu danh sách Rải Link
+            </button>
+        </section>
+
+        <!-- PANEL 4: TIỆN ÍCH -->
+        <section id="panel-utils" class="dash-panel hidden card-frame rounded-2xl border border-zinc-200 bg-white p-6 space-y-4">
+            <div class="flex items-center gap-2.5">
+                <span class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center"><i class="fa-solid fa-toolbox"></i></span>
+                <div>
+                    <h2 class="font-bold text-lg text-zinc-950">Tiện Ích</h2>
+                    <p class="text-xs text-zinc-500">Quản lý session, xuất thông tin và kiểm tra kết nối.</p>
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-3">
+                <button id="reloadInfoBtn" type="button" class="px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-blue-600 text-white text-xs font-semibold transition">
+                    Làm mới thông tin Acc
+                </button>
+                <button id="copyIdBtn" type="button" class="px-4 py-2.5 rounded-xl border border-zinc-300 hover:bg-zinc-50 text-zinc-800 text-xs font-semibold transition">
+                    Copy User ID
+                </button>
+            </div>
         </section>
     </main>
 
+    <!-- Toast -->
+    <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 translate-y-4 opacity-0 pointer-events-none transition-all duration-200 z-[80] px-4 py-2.5 rounded-xl bg-zinc-950 text-white text-xs sm:text-sm font-medium shadow-lg whitespace-nowrap">
+        Thông báo
+    </div>
+
     <script>
-        (async function () {
-            try {
-                const res = await fetch('/api/me');
-                if (!res.ok) {
-                    window.location.href = '/index.html';
-                    return;
+        let currentUserData = null;
+        let toastTimer = null;
+        function toast(msg) {
+            const el = document.getElementById('toast');
+            el.textContent = msg;
+            el.classList.remove('translate-y-4', 'opacity-0');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => el.classList.add('translate-y-4', 'opacity-0'), 2400);
+        }
+
+        (function () {
+            const pageLoader = document.getElementById('pageLoader');
+            const hideLoader = () => setTimeout(() => pageLoader.classList.add('loader-hidden'), 240);
+
+            // Drawer
+            const sidebar = document.getElementById('sidebar');
+            const overlay = document.getElementById('overlay');
+            const menuBtn = document.getElementById('menuBtn');
+            const closeBtn = document.getElementById('closeBtn');
+            const closeDrawer = () => {
+                sidebar.classList.add('-translate-x-full');
+                overlay.classList.add('hidden');
+                menuBtn.classList.remove('is-open');
+                menuBtn.setAttribute('aria-expanded', 'false');
+            };
+            const openDrawer = () => {
+                sidebar.classList.remove('-translate-x-full');
+                overlay.classList.remove('hidden');
+                menuBtn.classList.add('is-open');
+                menuBtn.setAttribute('aria-expanded', 'true');
+            };
+            menuBtn.addEventListener('click', () => sidebar.classList.contains('-translate-x-full') ? openDrawer() : closeDrawer());
+            closeBtn.addEventListener('click', closeDrawer);
+            overlay.addEventListener('click', closeDrawer);
+
+            // Switch Panels
+            function switchPanel(panelId) {
+                document.querySelectorAll('.dash-panel').forEach(p => p.classList.toggle('hidden', p.id !== panelId));
+                document.querySelectorAll('.tab-pill').forEach(btn => {
+                    const active = btn.getAttribute('data-panel') === panelId;
+                    btn.className = active
+                        ? 'tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-950 text-white transition'
+                        : 'tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition';
+                });
+                document.querySelectorAll('.nav-item').forEach(btn => {
+                    const active = btn.getAttribute('data-panel') === panelId;
+                    btn.className = active
+                        ? 'nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold bg-zinc-100 text-zinc-950 text-left'
+                        : 'nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-zinc-700 hover:bg-zinc-50 text-left';
+                });
+                closeDrawer();
+            }
+            document.querySelectorAll('[data-panel]').forEach(btn => {
+                btn.addEventListener('click', () => switchPanel(btn.getAttribute('data-panel')));
+            });
+
+            function applyAvatar(imgId, fbId, src) {
+                const img = document.getElementById(imgId);
+                const fb = document.getElementById(fbId);
+                if (src) {
+                    img.src = src;
+                    img.classList.remove('hidden');
+                    fb.classList.add('hidden');
+                } else {
+                    img.classList.add('hidden');
+                    fb.classList.remove('hidden');
                 }
-                const data = await res.json();
-                const u = data.user || {};
-                const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Telegram User';
-                document.getElementById('welcomeText').textContent = `Xin chào, ${fullName}`;
-                document.getElementById('subPhoneText').textContent = u.phone || '';
-                document.getElementById('userIdVal').textContent = u.id || '—';
-                document.getElementById('usernameVal').textContent = u.username ? '@' + u.username : '(chưa đặt)';
-                document.getElementById('apiIdVal').textContent = data.api_id || '—';
-                document.getElementById('sessionPreview').textContent = data.session_preview || '—';
-            } catch (_) {
-                window.location.href = '/index.html';
             }
 
-            document.getElementById('logoutBtn').addEventListener('click', async () => {
+            async function loadAccount() {
+                try {
+                    const res = await fetch('/api/me');
+                    if (!res.ok) {
+                        window.location.href = '/index.html';
+                        return;
+                    }
+                    const data = await res.json();
+                    const u = data.user || {};
+                    currentUserData = u;
+
+                    const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Telegram User';
+                    const uname = u.username ? '@' + u.username : '(không có username)';
+
+                    document.getElementById('headerName').textContent = fullName;
+                    document.getElementById('headerSub').textContent = `${uname} · ${u.id || ''}`;
+                    document.getElementById('drawerName').textContent = fullName;
+                    document.getElementById('drawerPhone').textContent = u.phone || '';
+                    document.getElementById('heroName').textContent = fullName;
+                    document.getElementById('heroBio').textContent = u.bio || 'Tài khoản Telegram VIP đã kết nối thành công.';
+
+                    applyAvatar('headerAvatar', 'headerAvatarFallback', u.avatar);
+                    applyAvatar('drawerAvatar', 'drawerAvatarFallback', u.avatar);
+                    applyAvatar('heroAvatar', 'heroAvatarFallback', u.avatar);
+
+                    if (u.premium) document.getElementById('badgePremium').classList.remove('hidden');
+                    if (u.verified) document.getElementById('badgeVerified').classList.remove('hidden');
+
+                    document.getElementById('statDialogs').textContent = u.dialogs_total ?? 0;
+                    document.getElementById('statGroups').textContent = u.groups_count ?? 0;
+                    document.getElementById('statChannels').textContent = u.channels_count ?? 0;
+                    document.getElementById('statUsers').textContent = u.users_count ?? 0;
+
+                    document.getElementById('infoId').textContent = u.id ?? '—';
+                    document.getElementById('infoPhone').textContent = u.phone || '—';
+                    document.getElementById('infoUsername').textContent = uname;
+                    document.getElementById('infoFullName').textContent = fullName;
+                    document.getElementById('infoApiId').textContent = data.api_id ?? '—';
+                    document.getElementById('infoDc').textContent = u.dc_id ?? '—';
+                } catch (_) {
+                    window.location.href = '/index.html';
+                } finally {
+                    hideLoader();
+                }
+            }
+
+            async function logout() {
                 await fetch('/api/logout', { method: 'POST' });
                 window.location.href = '/index.html';
+            }
+            document.getElementById('logoutBtn').addEventListener('click', logout);
+            document.getElementById('drawerLogoutBtn').addEventListener('click', logout);
+
+            document.getElementById('reloadInfoBtn').addEventListener('click', () => {
+                toast('Đang làm mới thông tin acc...');
+                loadAccount();
             });
+            document.getElementById('copyIdBtn').addEventListener('click', () => {
+                if (!currentUserData || !currentUserData.id) return;
+                navigator.clipboard?.writeText(String(currentUserData.id));
+                toast('Đã sao chép User ID!');
+            });
+
+            loadAccount();
         })();
     </script>
 </body>
@@ -748,12 +1248,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 @app.route("/")
 @app.route("/index.html")
 def serve_index():
+    if try_auto_login_session():
+        return redirect("/dashboard.html")
     return Response(INDEX_HTML, mimetype="text/html; charset=utf-8")
 
 
 @app.route("/dashboard.html")
 def serve_dashboard():
-    if not session.get("logged_in"):
+    if not try_auto_login_session():
         return redirect("/index.html")
     return Response(DASHBOARD_HTML, mimetype="text/html; charset=utf-8")
 
@@ -805,11 +1307,13 @@ def send_otp():
         }
 
     session["pending_phone"] = phone
-    return jsonify({
+    resp = jsonify({
         "ok": True,
         "message": f"Đã gửi mã OTP về Telegram {phone}.",
         "phone": phone,
     })
+    resp.set_cookie("vip_phone", phone, max_age=60 * 60 * 24 * 30, httponly=True, samesite="Lax")
+    return resp
 
 
 @app.route("/api/verify-otp", methods=["POST"])
@@ -847,19 +1351,8 @@ def verify_otp():
                     return {"need_2fa": True}
                 await client.sign_in(password=password_2fa)
 
-            me = await client.get_me()
             final_session = client.session.save()
-            return {
-                "need_2fa": False,
-                "user": {
-                    "id": me.id,
-                    "first_name": me.first_name or "",
-                    "last_name": me.last_name or "",
-                    "username": me.username or "",
-                    "phone": auth["phone"],
-                },
-                "session_string": final_session,
-            }
+            return {"need_2fa": False, "session_string": final_session}
         finally:
             await client.disconnect()
 
@@ -881,38 +1374,61 @@ def verify_otp():
             "message": "Tài khoản bật mật khẩu cấp 2 (2FA). Vui lòng nhập mật khẩu để hoàn tất.",
         }), 200
 
+    final_session = result["session_string"]
+    save_session_disk(auth["phone"], auth["api_id"], auth["api_hash"], final_session)
+
     with auth_lock:
         pending_auth.pop(phone, None)
 
     session["logged_in"] = True
-    session["user"] = result["user"]
     session["api_id"] = auth["api_id"]
-    session["session_string"] = result["session_string"]
+    session["api_hash"] = auth["api_hash"]
+    session["session_string"] = final_session
+    session["phone"] = auth["phone"]
 
-    return jsonify({
+    resp = jsonify({
         "ok": True,
         "message": "Đăng nhập thành công! Đang chuyển tới dashboard...",
         "redirect": "/dashboard.html",
-        "user": result["user"],
     })
+    resp.set_cookie("vip_phone", auth["phone"], max_age=60 * 60 * 24 * 30, httponly=True, samesite="Lax")
+    return resp
 
 
 @app.route("/api/me", methods=["GET"])
 def api_me():
-    if not session.get("logged_in"):
+    if not try_auto_login_session():
         return jsonify({"ok": False, "message": "Chưa đăng nhập."}), 401
-    return jsonify({
-        "ok": True,
-        "user": session.get("user"),
-        "api_id": session.get("api_id"),
-        "session_preview": (session.get("session_string") or "")[:36] + "...",
-    })
+    try:
+        info = run_async(
+            fetch_full_account_info(
+                session["api_id"],
+                session["api_hash"],
+                session["session_string"],
+                session.get("phone", ""),
+            )
+        )
+        if not info:
+            return jsonify({"ok": False, "message": "Session hết hạn."}), 401
+        session["user"] = info
+        return jsonify({
+            "ok": True,
+            "user": info,
+            "api_id": session.get("api_id"),
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "message": f"Lỗi tải thông tin acc: {str(e)}"}), 500
 
 
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
+    phone = session.get("phone") or request.cookies.get("vip_phone") or ""
+    if phone:
+        delete_session_disk(normalize_phone(phone))
     session.clear()
-    return jsonify({"ok": True, "redirect": "/index.html"})
+    resp = jsonify({"ok": True, "redirect": "/index.html"})
+    resp.delete_cookie("vip_phone")
+    return resp
 
 
 if __name__ == "__main__":

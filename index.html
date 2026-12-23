@@ -1,0 +1,1361 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>API Hub</title>
+  <style>
+    :root {
+      --bg: #0b0e18;
+      --surface: #121625;
+      --surface-2: #181d31;
+      --code-bg: #080a12;
+      --border: #242b42;
+      --border-active: #7c3aed;
+      --text: #f3f4f6;
+      --text-2: #9ca3af;
+      --text-3: #6b7280;
+      --accent: #7c3aed;
+      --accent-soft: #1f1738;
+      --accent-text: #c4b5fd;
+      --green-bg: #0c261f;
+      --green-text: #34d399;
+      --orange-bg: #2b1d0d;
+      --orange-text: #fbbf24;
+      --red-bg: #2a1216;
+      --red-text: #f87171;
+      --backdrop: rgba(0, 0, 0, 0.72);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: hidden;
+      overscroll-behavior-x: none;
+      touch-action: pan-y;
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 920px;
+      margin: 0 auto;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .badge-api {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--accent);
+      color: #fff;
+      letter-spacing: 0.04em;
+    }
+
+    .nav-wrap { position: relative; }
+
+    .nav-toggle {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .nav-toggle.open {
+      border-color: var(--border-active);
+      color: var(--accent-text);
+    }
+
+    .nav-menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      width: 196px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 30;
+    }
+
+    .nav-menu.open { display: flex; }
+
+    .nav-item {
+      width: 100%;
+      padding: 10px 12px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 14px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .nav-item.active {
+      background: var(--accent-soft);
+      color: var(--accent-text);
+    }
+
+    /* Main */
+    .main {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .page-view {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .page-view.active { display: flex; }
+
+    .heading h1 { font-size: 20px; font-weight: 700; }
+    .heading p { font-size: 13px; color: var(--text-2); margin-top: 2px; }
+
+    /* Home */
+    .home-hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .home-hero h1 { font-size: 21px; font-weight: 700; }
+    .home-hero p { font-size: 13.5px; color: var(--text-2); }
+
+    .home-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    .btn-primary {
+      height: 40px;
+      padding: 0 16px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .btn-secondary {
+      height: 40px;
+      padding: 0 16px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    @media (min-width: 640px) {
+      .stats-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px;
+    }
+
+    .stat-num { font-size: 22px; font-weight: 700; color: var(--accent-text); }
+    .stat-num.green { color: var(--green-text); }
+    .stat-num.orange { color: var(--orange-text); }
+    .stat-num.red { color: var(--red-text); }
+    .stat-label { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+
+    .info-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-size: 13px;
+      color: var(--text-2);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .info-card strong { color: var(--text); font-size: 14px; }
+
+    /* Search & Tabs */
+    .search-wrap { position: relative; width: 100%; }
+
+    .search-input,
+    .field-input {
+      width: 100%;
+      height: 42px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 16px;
+      outline: none;
+    }
+
+    .search-input { padding-right: 38px; }
+    .search-input:focus, .field-input:focus { border-color: var(--border-active); }
+
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 18px;
+      cursor: pointer;
+      display: none;
+    }
+
+    .search-clear.show { display: block; }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+
+    .tab-btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-2);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .tab-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--border-active);
+      color: var(--accent-text);
+    }
+
+    .tab-count { font-size: 11px; opacity: 0.75; margin-left: 3px; }
+
+    /* Game List */
+    .list { display: flex; flex-direction: column; gap: 8px; }
+
+    .game-card {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .game-card.selected {
+      border-color: var(--border-active);
+      background: var(--surface-2);
+    }
+
+    .game-name {
+      font-size: 14.5px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badge {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .badge-ready { background: var(--green-bg); color: var(--green-text); }
+    .badge-soon { background: var(--orange-bg); color: var(--orange-text); }
+    .badge-blocked { background: var(--red-bg); color: var(--red-text); }
+
+    .empty {
+      padding: 24px 14px;
+      text-align: center;
+      color: var(--text-3);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      font-size: 13.5px;
+    }
+
+    /* Bottom Sheet (linear slide-up) */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s linear;
+      z-index: 35;
+    }
+
+    .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+
+    .bottom-sheet {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-width: 720px;
+      margin: 0 auto;
+      max-height: 86vh;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-bottom: none;
+      border-radius: 16px 16px 0 0;
+      padding: 10px 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      transform: translateY(100%);
+      transition: transform 0.2s linear;
+      z-index: 36;
+    }
+
+    .bottom-sheet.open { transform: translateY(0); }
+
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--border);
+      margin: 0 auto;
+      flex-shrink: 0;
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sheet-title {
+      font-size: 17px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .close-btn {
+      width: 30px;
+      height: 30px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--bg);
+      color: var(--text-2);
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .mode-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    .mode-btn {
+      flex: 1;
+      min-width: 110px;
+      height: 40px;
+      padding: 0 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-2);
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .mode-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--border-active);
+      color: var(--accent-text);
+    }
+
+    .ep-group { display: flex; flex-direction: column; gap: 8px; }
+
+    .ep-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .endpoint-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+    }
+
+    .endpoint-box code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--green-text);
+      word-break: break-all;
+    }
+
+    .endpoint-box.predict code { color: var(--accent-text); }
+
+    .updating-box {
+      padding: 20px 14px;
+      border-radius: 10px;
+      border: 1px dashed rgba(251, 191, 36, 0.45);
+      background: var(--orange-bg);
+      color: var(--orange-text);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .updating-box strong { font-size: 15px; }
+    .updating-box span { font-size: 13px; color: var(--text-2); }
+
+    .res-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .link-btn {
+      border: none;
+      background: transparent;
+      color: var(--accent-text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .lang-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+
+    .lang-btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .lang-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .copy-btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .code-block {
+      width: 100%;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      color: #e5e7eb;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-x: hidden;
+    }
+
+    .try-btn {
+      width: 100%;
+      height: 44px;
+      border: none;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Website VIP */
+    .vip-form { display: flex; gap: 8px; flex-wrap: wrap; }
+    .vip-form .field-input { flex: 1; min-width: 180px; font-family: ui-monospace, monospace; }
+
+    .vip-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .vip-domain { font-family: ui-monospace, monospace; font-size: 14px; font-weight: 700; word-break: break-all; }
+    .vip-note { font-size: 12px; color: var(--text-2); }
+    .vip-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .sm-btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sm-btn.danger { color: var(--red-text); border-color: rgba(248, 113, 113, 0.35); }
+
+    .check-result { padding: 10px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; display: none; }
+    .check-result.allow { display: block; background: var(--green-bg); color: var(--green-text); border: 1px solid rgba(52, 211, 153, 0.3); }
+    .check-result.deny { display: block; background: var(--red-bg); color: var(--red-text); border: 1px solid rgba(248, 113, 113, 0.3); }
+
+    /* Modal */
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: var(--backdrop);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      z-index: 45;
+    }
+
+    .modal.open { display: flex; }
+
+    .modal-box {
+      width: 100%;
+      max-width: 520px;
+      max-height: 85vh;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 700;
+      font-size: 14.5px;
+    }
+
+    .modal-body {
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .field-label { display: block; font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; }
+
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #111827;
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      display: none;
+      z-index: 60;
+    }
+
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand" id="brandHome">
+        <span>API Hub</span>
+        <span class="badge-api">API</span>
+      </div>
+
+      <div class="nav-wrap">
+        <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="navMenu">
+          <span>≡</span>
+          <span id="navCurrentLabel">Tài Liệu API</span>
+        </button>
+        <nav class="nav-menu" id="navMenu" aria-label="Menu chính">
+          <button class="nav-item" type="button" data-page="home">Trang Chủ</button>
+          <button class="nav-item active" type="button" data-page="docs">Tài Liệu API</button>
+          <button class="nav-item" type="button" data-page="vip">Website VIP</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- TRANG CHỦ -->
+      <section class="page-view" id="page-home">
+        <div class="home-hero">
+          <h1>Hệ thống API Hub</h1>
+          <p>Gộp toàn bộ API lịch sử, raw JSON và dự đoán (<code>algo.py</code>) trong cùng một thư mục. Chỉ domain nằm trong danh sách <strong>Website VIP</strong> mới được phép gọi API trực tiếp — kết nối lậu sẽ bị chặn.</p>
+          <div class="home-actions">
+            <button class="btn-primary" type="button" data-goto="docs">Xem Tài Liệu API</button>
+            <button class="btn-secondary" type="button" data-goto="vip">Quản lý Website VIP</button>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-num" id="statAll">0</div>
+            <div class="stat-label">Tổng mục game</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num green" id="statReady">0</div>
+            <div class="stat-label">Đã có API</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num orange" id="statSoon">0</div>
+            <div class="stat-label">Đang update</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num red" id="statVip">0</div>
+            <div class="stat-label">Website VIP</div>
+          </div>
+        </div>
+
+        <div class="info-card">
+          <strong>Endpoint gộp chung</strong>
+          <div>• <code>/api/all/raw</code> — Gộp toàn bộ JSON raw giữ nguyên cấu trúc từng game.</div>
+          <div>• <code>/api/all/history?limit=10</code> — Gộp lịch sử gọn (<code>phien</code>, <code>xuc_xac</code>, <code>ket_qua</code>).</div>
+          <div>• <code>/api/all/predict</code> — Dự đoán hàng loạt bằng thuật toán <code>algo.py</code>.</div>
+        </div>
+      </section>
+
+      <!-- TÀI LIỆU API -->
+      <section class="page-view active" id="page-docs">
+        <div class="heading">
+          <h1>Danh sách API</h1>
+          <p>Bấm vào từng game để xem bàn, endpoint và code mẫu</p>
+        </div>
+
+        <div class="search-wrap">
+          <input id="searchInput" class="search-input" type="text" placeholder="Tìm tên game..." autocomplete="off" />
+          <button id="searchClear" class="search-clear" type="button" aria-label="Xóa">×</button>
+        </div>
+
+        <nav class="tabs" id="categoryTabs" aria-label="Danh mục"></nav>
+        <section class="list" id="gameList"></section>
+      </section>
+
+      <!-- WEBSITE VIP -->
+      <section class="page-view" id="page-vip">
+        <div class="heading">
+          <h1>Website VIP (Whitelist)</h1>
+          <p>Chỉ website được cấp quyền bên dưới mới gọi API trực tiếp. Kết nối lậu từ domain ngoài sẽ bị chặn.</p>
+        </div>
+
+        <div class="info-card">
+          <strong>Thêm website được cấp quyền</strong>
+          <div class="vip-form">
+            <input id="vipDomainInput" class="field-input" type="text" placeholder="vd: vipgame.vn" autocomplete="off" />
+            <button id="addVipBtn" class="btn-primary" type="button">+ Cấp quyền</button>
+          </div>
+        </div>
+
+        <div class="info-card">
+          <strong>Kiểm tra quyền kết nối (chặn lậu)</strong>
+          <div class="vip-form">
+            <input id="checkDomainInput" class="field-input" type="text" placeholder="Nhập domain, vd: weblau.com" autocomplete="off" />
+            <button id="checkDomainBtn" class="btn-secondary" type="button">Kiểm tra</button>
+          </div>
+          <div id="checkDomainResult" class="check-result"></div>
+        </div>
+
+        <div class="list" id="vipList"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Bottom Sheet (linear slide-up) -->
+  <div class="sheet-backdrop" id="sheetBackdrop"></div>
+  <section class="bottom-sheet" id="detailSheet" role="dialog" aria-modal="true" aria-label="Chi tiết game">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <div class="sheet-title">
+        <span id="sheetName">Game</span>
+        <span id="sheetStatus" class="badge badge-ready">Sẵn sàng</span>
+      </div>
+      <button id="closeSheetBtn" class="close-btn" type="button" aria-label="Đóng">×</button>
+    </div>
+
+    <div id="sheetReadyContent" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="mode-row" id="modeTabs"></div>
+
+      <div class="ep-group">
+        <span class="ep-label">Endpoint lịch sử (định dạng gọn)</span>
+        <div class="endpoint-box">
+          <code id="epHistoryText">/api/lc79bet/taixiu</code>
+          <button id="copyEpBtn" class="copy-btn" type="button">Copy</button>
+        </div>
+      </div>
+
+      <div class="ep-group">
+        <span class="ep-label">Endpoint dự đoán (algo.py)</span>
+        <div class="endpoint-box predict">
+          <code id="epPredictText">/api/predict/lc79bet/taixiu</code>
+          <button id="copyPredBtn" class="copy-btn" type="button">Copy</button>
+        </div>
+      </div>
+
+      <div class="res-row">
+        <span>Code mẫu</span>
+        <button id="openResponseBtn" class="link-btn" type="button">Xem ví dụ response →</button>
+      </div>
+
+      <div class="code-bar">
+        <div class="lang-tabs" id="langTabs">
+          <button class="lang-btn active" type="button" data-lang="curl">cURL</button>
+          <button class="lang-btn" type="button" data-lang="php">PHP</button>
+          <button class="lang-btn" type="button" data-lang="node">Node.js</button>
+          <button class="lang-btn" type="button" data-lang="python">Python</button>
+        </div>
+        <button id="copyCodeBtn" class="copy-btn" type="button">Sao chép</button>
+      </div>
+
+      <pre class="code-block" id="codeBlock"></pre>
+      <button id="tryApiBtn" class="try-btn" type="button">▶ Dùng thử API</button>
+    </div>
+
+    <div id="sheetSoonContent" class="updating-box" style="display:none;">
+      <strong>⏳ API đang update</strong>
+      <span>Nguồn dữ liệu cho game này chưa được tích hợp vào backend Python. Khi thêm file mới sẽ tự mở khóa tại đây.</span>
+    </div>
+  </section>
+
+  <!-- Response Modal -->
+  <div class="modal" id="responseModal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span>Ví dụ Response JSON</span>
+        <button class="close-btn" id="closeResponseModal" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="modalResPath" style="font-family: ui-monospace, monospace; font-size: 12px; color: var(--text-2); word-break: break-all;"></div>
+        <pre class="code-block" id="modalResJson"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Try Modal -->
+  <div class="modal" id="tryModal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span id="tryModalTitle">Dùng thử API</span>
+        <button class="close-btn" id="closeTryModal" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <label class="field-label" for="tryOriginInput">Domain gửi yêu cầu (Origin)</label>
+          <input id="tryOriginInput" class="field-input" type="text" value="taixiu-vip.vn" />
+        </div>
+        <button id="sendTryBtn" class="try-btn" type="button">Gửi yêu cầu</button>
+        <div id="tryResultWrap" style="display:none; flex-direction:column; gap:6px;">
+          <span class="field-label" id="tryStatusText">200 OK</span>
+          <pre class="code-block" id="tryResultJson"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">Đã sao chép</div>
+
+  <script>
+    const SAMPLE_HISTORY = [
+      { phien: 1809100, xuc_xac: '2 + 4 + 1 = 7', ket_qua: 'Xỉu' },
+      { phien: 1809099, xuc_xac: '3 + 2 + 4 = 9', ket_qua: 'Xỉu' },
+      { phien: 1809098, xuc_xac: '5 + 3 + 2 = 10', ket_qua: 'Tài' },
+      { phien: 1809097, xuc_xac: '1 + 2 + 3 = 6', ket_qua: 'Xỉu' },
+      { phien: 1809096, xuc_xac: '6 + 5 + 2 = 13', ket_qua: 'Tài' }
+    ];
+
+    const PAGE_LABELS = { home: 'Trang Chủ', docs: 'Tài Liệu API', vip: 'Website VIP' };
+
+    const CATEGORIES = [
+      { id: 'all', label: 'Tất cả' },
+      { id: 'taixiu', label: 'Tài Xỉu' },
+      { id: 'sicbo', label: 'Sicbo' },
+      { id: 'xocdia', label: 'Xóc Đĩa' },
+      { id: 'baccarat', label: 'Tool Baccarat' },
+      { id: 'quayhu', label: 'Quay Hũ' },
+      { id: 'bongda', label: 'Tool Bóng Đá' }
+    ];
+
+    const GAMES = [
+      // Tài Xỉu (20 game + Sao789)
+      { id: 'tx-sunwin', name: 'Sunwin', cat: 'taixiu', ready: false, modes: [{ key: 'taixiu', label: 'Tài Xỉu', ep: '/api/sunwin/taixiu' }, { key: 'sicbo', label: 'Sicbo', ep: '/api/sunwin/sicbo' }] },
+      { id: 'tx-789club', name: '789Club', cat: 'taixiu', ready: false, modes: [{ key: 'taixiu', label: 'Tài Xỉu', ep: '/api/789club/taixiu' }, { key: 'sicbo', label: 'Sicbo', ep: '/api/789club/sicbo' }] },
+      { id: 'tx-hitclub', name: 'HitClub', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/hitclub/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/hitclub/txmd5' }, { key: 'sicbo', label: 'Sicbo', ep: '/api/hitclub/sicbo' }] },
+      { id: 'tx-b52club', name: 'B52Club', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/b52club/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/b52club/txmd5' }, { key: 'sicbo', label: 'Sicbo', ep: '/api/b52club/sicbo' }] },
+      { id: 'tx-lc79bet', name: 'Lc79Bet', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/lc79bet/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/lc79bet/txmd5' }] },
+      { id: 'tx-betvip', name: 'BetVip', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/betvip/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/betvip/txmd5' }] },
+      { id: 'tx-xocdia88', name: 'XocDia88', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/xocdia88/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/xocdia88/txmd5' }] },
+      { id: 'tx-max789', name: 'Max789', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/max789/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/max789/txmd5' }] },
+      { id: 'tx-rikvip', name: 'RikVip', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/rikvip/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/rikvip/txmd5' }, { key: 'sicbo', label: 'Sicbo', ep: '/api/rikvip/sicbo' }] },
+      { id: 'tx-son789', name: 'Son789', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/son789/tx' }] },
+      { id: 'tx-sao789', name: 'Sao789', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/sao789/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/sao789/txmd5' }] },
+      { id: 'tx-sumclub', name: 'SumClub', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/sumclub/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/sumclub/txmd5' }] },
+      { id: 'tx-luck8', name: 'Luck8', cat: 'taixiu', ready: true, modes: [{ key: 'tx', label: 'Tài Xỉu', ep: '/api/luck8/tx' }, { key: 'txmd5', label: 'Tài Xỉu MD5', ep: '/api/luck8/txmd5' }] },
+      { id: 'tx-sunhot', name: 'SunHot', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-haywin', name: 'HayWin', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-hot789', name: 'Hot789', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-ta28', name: 'Ta28', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-xoc88', name: 'Xoc88', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-bit789', name: 'Bit789', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-tik88', name: 'Tik88', cat: 'taixiu', ready: false, modes: [] },
+      { id: 'tx-z52', name: 'Z52', cat: 'taixiu', ready: false, modes: [] },
+
+      // Sicbo
+      { id: 'sb-sunwin', name: 'Sicbo Sunwin', cat: 'sicbo', ready: false, modes: [] },
+      { id: 'sb-789club', name: 'Sicbo 789Club', cat: 'sicbo', ready: false, modes: [] },
+      { id: 'sb-b52club', name: 'Sicbo B52Club', cat: 'sicbo', ready: true, modes: [{ key: 'sicbo', label: 'Sicbo', ep: '/api/b52club/sicbo' }] },
+      { id: 'sb-hitclub', name: 'Sicbo HitClub', cat: 'sicbo', ready: true, modes: [{ key: 'sicbo', label: 'Sicbo', ep: '/api/hitclub/sicbo' }] },
+
+      // Xóc Đĩa
+      { id: 'xd-lc79', name: 'Xóc Đĩa Lc79', cat: 'xocdia', ready: false, modes: [] },
+
+      // Tool Baccarat
+      { id: 'bc-sexy', name: 'Baccarat Bàn Sexy', cat: 'baccarat', ready: false, modes: [] },
+      { id: 'bc-ae', name: 'Baccarat Bàn AE', cat: 'baccarat', ready: false, modes: [] },
+      { id: 'bc-mt', name: 'Baccarat Bàn MT', cat: 'baccarat', ready: false, modes: [] },
+      { id: 'bc-dg', name: 'Baccarat Bàn DG', cat: 'baccarat', ready: false, modes: [] },
+
+      // Quay Hũ
+      { id: 'qh-qc', name: 'Quay Hũ Quyết Chiến', cat: 'quayhu', ready: false, modes: [] },
+      { id: 'qh-aztec', name: 'Quay Hũ Aztec', cat: 'quayhu', ready: false, modes: [] },
+
+      // Tool Bóng Đá
+      { id: 'bd-lich', name: 'Tool Bóng Đá — Lịch thi đấu', cat: 'bongda', ready: false, modes: [] },
+      { id: 'bd-live', name: 'Tool Bóng Đá — Tỷ số live', cat: 'bongda', ready: false, modes: [] },
+      { id: 'bd-pt', name: 'Tool Bóng Đá — Phân tích', cat: 'bongda', ready: false, modes: [] }
+    ];
+
+    const state = {
+      page: 'docs',
+      cat: 'all',
+      search: '',
+      selectedId: null,
+      modeKey: null,
+      lang: 'curl',
+      vipSites: [
+        { id: 1, domain: 'taixiu-vip.vn', active: true, added: '23/12/2026' },
+        { id: 2, domain: 'tool-bongda.vn', active: true, added: '20/12/2026' }
+      ]
+    };
+
+    const elNavToggle = document.getElementById('navToggle');
+    const elNavMenu = document.getElementById('navMenu');
+    const elNavLabel = document.getElementById('navCurrentLabel');
+    const elBrandHome = document.getElementById('brandHome');
+
+    const elTabs = document.getElementById('categoryTabs');
+    const elList = document.getElementById('gameList');
+    const elSearch = document.getElementById('searchInput');
+    const elSearchClear = document.getElementById('searchClear');
+
+    const elSheetBackdrop = document.getElementById('sheetBackdrop');
+    const elSheet = document.getElementById('detailSheet');
+    const elSheetName = document.getElementById('sheetName');
+    const elSheetStatus = document.getElementById('sheetStatus');
+    const elSheetReady = document.getElementById('sheetReadyContent');
+    const elSheetSoon = document.getElementById('sheetSoonContent');
+    const elCloseSheet = document.getElementById('closeSheetBtn');
+    const elModeTabs = document.getElementById('modeTabs');
+    const elEpHistory = document.getElementById('epHistoryText');
+    const elEpPredict = document.getElementById('epPredictText');
+    const elCopyEp = document.getElementById('copyEpBtn');
+    const elCopyPred = document.getElementById('copyPredBtn');
+    const elLangTabs = document.getElementById('langTabs');
+    const elCopyCode = document.getElementById('copyCodeBtn');
+    const elCodeBlock = document.getElementById('codeBlock');
+    const elOpenRes = document.getElementById('openResponseBtn');
+    const elTryBtn = document.getElementById('tryApiBtn');
+
+    const elVipInput = document.getElementById('vipDomainInput');
+    const elAddVip = document.getElementById('addVipBtn');
+    const elVipList = document.getElementById('vipList');
+    const elCheckInput = document.getElementById('checkDomainInput');
+    const elCheckBtn = document.getElementById('checkDomainBtn');
+    const elCheckResult = document.getElementById('checkDomainResult');
+
+    const elResModal = document.getElementById('responseModal');
+    const elModalResPath = document.getElementById('modalResPath');
+    const elModalResJson = document.getElementById('modalResJson');
+    const elCloseResModal = document.getElementById('closeResponseModal');
+
+    const elTryModal = document.getElementById('tryModal');
+    const elTryTitle = document.getElementById('tryModalTitle');
+    const elTryOrigin = document.getElementById('tryOriginInput');
+    const elSendTry = document.getElementById('sendTryBtn');
+    const elTryWrap = document.getElementById('tryResultWrap');
+    const elTryStatus = document.getElementById('tryStatusText');
+    const elTryJson = document.getElementById('tryResultJson');
+    const elCloseTryModal = document.getElementById('closeTryModal');
+
+    const elToast = document.getElementById('toast');
+    let toastTimer = null;
+
+    function normDomain(raw) {
+      return raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    }
+
+    function isAllowed(d) {
+      const n = normDomain(d);
+      return state.vipSites.some(s => s.active && s.domain === n);
+    }
+
+    function showToast(msg) {
+      elToast.textContent = msg;
+      elToast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => elToast.classList.remove('show'), 1400);
+    }
+
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          throw new Error('fallback');
+        }
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast('Đã sao chép');
+    }
+
+    function switchPage(page) {
+      state.page = page;
+      document.querySelectorAll('.page-view').forEach(v => v.classList.toggle('active', v.id === `page-${page}`));
+      elNavMenu.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+      elNavLabel.textContent = PAGE_LABELS[page];
+      closeNav();
+      closeSheet();
+      window.scrollTo({ top: 0 });
+    }
+
+    function closeNav() {
+      elNavMenu.classList.remove('open');
+      elNavToggle.classList.remove('open');
+      elNavToggle.setAttribute('aria-expanded', 'false');
+    }
+
+    function updateStats() {
+      document.getElementById('statAll').textContent = GAMES.length;
+      document.getElementById('statReady').textContent = GAMES.filter(g => g.ready).length;
+      document.getElementById('statSoon').textContent = GAMES.filter(g => !g.ready).length;
+      document.getElementById('statVip').textContent = state.vipSites.filter(s => s.active).length;
+    }
+
+    function renderTabs() {
+      elTabs.innerHTML = CATEGORIES.map(c => {
+        const n = c.id === 'all' ? GAMES.length : GAMES.filter(g => g.cat === c.id).length;
+        return `<button class="tab-btn${state.cat === c.id ? ' active' : ''}" type="button" data-cat="${c.id}">${c.label}<span class="tab-count">(${n})</span></button>`;
+      }).join('');
+    }
+
+    function getFiltered() {
+      const q = state.search.trim().toLowerCase();
+      return GAMES.filter(g => (state.cat === 'all' || g.cat === state.cat) && (!q || g.name.toLowerCase().includes(q)));
+    }
+
+    function renderList() {
+      const items = getFiltered();
+      if (!items.length) {
+        elList.innerHTML = '<div class="empty">Không tìm thấy game phù hợp.</div>';
+        return;
+      }
+      elList.innerHTML = items.map(g => `
+        <button type="button" class="game-card${g.id === state.selectedId ? ' selected' : ''}" data-id="${g.id}">
+          <span class="game-name">${g.name}</span>
+          <span class="badge ${g.ready ? 'badge-ready' : 'badge-soon'}">${g.ready ? 'Sẵn sàng' : 'Đang update'}</span>
+        </button>
+      `).join('');
+    }
+
+    function getSelectedGame() {
+      return GAMES.find(g => g.id === state.selectedId) || null;
+    }
+
+    function getActiveMode(game) {
+      if (!game || !game.modes.length) return null;
+      return game.modes.find(m => m.key === state.modeKey) || game.modes[0];
+    }
+
+    function getPredictEp(ep) {
+      return ep.replace(/^\/api\//, '/api/predict/');
+    }
+
+    function getCode(ep, lang) {
+      const origin = location.protocol.startsWith('http') ? location.origin : 'http://127.0.0.1:5000';
+      const url = origin + ep;
+      if (lang === 'curl') return `curl -X GET "${url}" -H "Accept: application/json"`;
+      if (lang === 'php') return `$res = file_get_contents("${url}");\n$data = json_decode($res, true);`;
+      if (lang === 'node') return `const res = await fetch("${url}");\nconst data = await res.json();`;
+      return `import requests\ndata = requests.get("${url}").json()\nprint(data)`;
+    }
+
+    function openSheet(gameId) {
+      state.selectedId = gameId;
+      state.modeKey = null;
+      renderList();
+      renderSheet();
+    }
+
+    function closeSheet() {
+      state.selectedId = null;
+      state.modeKey = null;
+      elSheet.classList.remove('open');
+      elSheetBackdrop.classList.remove('open');
+      renderList();
+    }
+
+    function renderSheet() {
+      const g = getSelectedGame();
+      if (!g) return;
+      elSheetName.textContent = g.name;
+      elSheetStatus.className = `badge ${g.ready ? 'badge-ready' : 'badge-soon'}`;
+      elSheetStatus.textContent = g.ready ? 'Sẵn sàng' : 'Đang update';
+
+      if (!g.ready) {
+        elSheetReady.style.display = 'none';
+        elSheetSoon.style.display = 'flex';
+      } else {
+        const mode = getActiveMode(g);
+        state.modeKey = mode.key;
+        elSheetReady.style.display = 'flex';
+        elSheetSoon.style.display = 'none';
+        elModeTabs.innerHTML = g.modes.map(m =>
+          `<button type="button" class="mode-btn${m.key === mode.key ? ' active' : ''}" data-mode="${m.key}">${m.label}</button>`
+        ).join('');
+        elEpHistory.textContent = mode.ep;
+        elEpPredict.textContent = getPredictEp(mode.ep);
+        elCodeBlock.textContent = getCode(mode.ep, state.lang);
+      }
+
+      elSheetBackdrop.classList.add('open');
+      elSheet.classList.add('open');
+    }
+
+    function renderVipList() {
+      updateStats();
+      if (!state.vipSites.length) {
+        elVipList.innerHTML = '<div class="empty">Chưa có website VIP nào.</div>';
+        return;
+      }
+      elVipList.innerHTML = state.vipSites.map(s => `
+        <div class="vip-card" data-id="${s.id}">
+          <div>
+            <div class="vip-domain">${s.domain}</div>
+            <div class="vip-note">Cấp ngày ${s.added}</div>
+          </div>
+          <div class="vip-actions">
+            <span class="badge ${s.active ? 'badge-ready' : 'badge-blocked'}">${s.active ? 'Được phép' : 'Đang chặn'}</span>
+            <button type="button" class="sm-btn" data-action="toggle">${s.active ? 'Khóa' : 'Mở'}</button>
+            <button type="button" class="sm-btn danger" data-action="delete">Xóa</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // Events
+    elNavToggle.addEventListener('click', e => {
+      e.stopPropagation();
+      const open = !elNavMenu.classList.contains('open');
+      elNavMenu.classList.toggle('open', open);
+      elNavToggle.classList.toggle('open', open);
+      elNavToggle.setAttribute('aria-expanded', String(open));
+    });
+
+    elNavMenu.addEventListener('click', e => {
+      const btn = e.target.closest('.nav-item');
+      if (btn) switchPage(btn.dataset.page);
+    });
+
+    document.addEventListener('click', e => {
+      if (!e.target.closest('.nav-wrap')) closeNav();
+    });
+
+    elBrandHome.addEventListener('click', () => switchPage('home'));
+    document.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => switchPage(b.dataset.goto)));
+
+    elTabs.addEventListener('click', e => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+      state.cat = btn.dataset.cat;
+      renderTabs();
+      renderList();
+    });
+
+    elList.addEventListener('click', e => {
+      const btn = e.target.closest('.game-card');
+      if (btn) openSheet(btn.dataset.id);
+    });
+
+    elSearch.addEventListener('input', () => {
+      state.search = elSearch.value;
+      elSearchClear.classList.toggle('show', state.search.length > 0);
+      renderList();
+    });
+
+    elSearchClear.addEventListener('click', () => {
+      state.search = '';
+      elSearch.value = '';
+      elSearchClear.classList.remove('show');
+      renderList();
+    });
+
+    elCloseSheet.addEventListener('click', closeSheet);
+    elSheetBackdrop.addEventListener('click', closeSheet);
+
+    elModeTabs.addEventListener('click', e => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      state.modeKey = btn.dataset.mode;
+      renderSheet();
+    });
+
+    elLangTabs.addEventListener('click', e => {
+      const btn = e.target.closest('.lang-btn');
+      if (!btn) return;
+      state.lang = btn.dataset.lang;
+      elLangTabs.querySelectorAll('.lang-btn').forEach(b => b.classList.toggle('active', b === btn));
+      renderSheet();
+    });
+
+    elCopyEp.addEventListener('click', () => copyText(elEpHistory.textContent));
+    elCopyPred.addEventListener('click', () => copyText(elEpPredict.textContent));
+    elCopyCode.addEventListener('click', () => copyText(elCodeBlock.textContent));
+
+    elOpenRes.addEventListener('click', () => {
+      const g = getSelectedGame();
+      const mode = getActiveMode(g);
+      if (!mode) return;
+      elModalResPath.textContent = `GET ${mode.ep}`;
+      elModalResJson.textContent = JSON.stringify(SAMPLE_HISTORY, null, 2);
+      elResModal.classList.add('open');
+    });
+
+    elCloseResModal.addEventListener('click', () => elResModal.classList.remove('open'));
+    elResModal.addEventListener('click', e => { if (e.target === elResModal) elResModal.classList.remove('open'); });
+
+    elTryBtn.addEventListener('click', () => {
+      const g = getSelectedGame();
+      const mode = getActiveMode(g);
+      if (!mode) return;
+      elTryTitle.textContent = mode.ep;
+      elTryWrap.style.display = 'none';
+      elTryModal.classList.add('open');
+    });
+
+    elCloseTryModal.addEventListener('click', () => elTryModal.classList.remove('open'));
+    elTryModal.addEventListener('click', e => { if (e.target === elTryModal) elTryModal.classList.remove('open'); });
+
+    elSendTry.addEventListener('click', async () => {
+      const g = getSelectedGame();
+      const mode = getActiveMode(g);
+      if (!mode) return;
+      elTryWrap.style.display = 'flex';
+      const origin = normDomain(elTryOrigin.value);
+      if (!isAllowed(origin)) {
+        elTryStatus.textContent = '403 Forbidden — Kết nối lậu bị chặn';
+        elTryJson.textContent = JSON.stringify({ status: 'blocked', code: 403, message: `Domain "${origin || 'unknown'}" chưa được cấp quyền Website VIP.` }, null, 2);
+        return;
+      }
+      elTryStatus.textContent = '200 OK — Website VIP hợp lệ';
+      elTryJson.textContent = JSON.stringify(SAMPLE_HISTORY, null, 2);
+    });
+
+    // VIP
+    elAddVip.addEventListener('click', () => {
+      const domain = normDomain(elVipInput.value);
+      if (!domain || !domain.includes('.')) {
+        showToast('Nhập domain hợp lệ');
+        return;
+      }
+      if (state.vipSites.some(s => s.domain === domain)) {
+        showToast('Domain đã tồn tại');
+        return;
+      }
+      const now = new Date();
+      const added = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+      state.vipSites.unshift({ id: Date.now(), domain, active: true, added });
+      elVipInput.value = '';
+      renderVipList();
+      showToast(`Đã cấp quyền ${domain}`);
+    });
+
+    elVipList.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const id = Number(btn.closest('.vip-card').dataset.id);
+      if (btn.dataset.action === 'toggle') {
+        const s = state.vipSites.find(x => x.id === id);
+        if (s) s.active = !s.active;
+      } else {
+        state.vipSites = state.vipSites.filter(x => x.id !== id);
+      }
+      renderVipList();
+    });
+
+    elCheckBtn.addEventListener('click', () => {
+      const d = normDomain(elCheckInput.value);
+      if (!d) { showToast('Vui lòng nhập domain'); return; }
+      if (isAllowed(d)) {
+        elCheckResult.className = 'check-result allow';
+        elCheckResult.textContent = `✓ ${d} là Website VIP — Được phép dùng API (200 OK).`;
+      } else {
+        elCheckResult.className = 'check-result deny';
+        elCheckResult.textContent = `✕ ${d} chưa được cấp quyền — Bị chặn kết nối lậu (403 Forbidden).`;
+      }
+    });
+
+    // Khóa zoom & kéo ngang
+    document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+    document.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
+    document.addEventListener('touchmove', e => {
+      if (e.touches && e.touches.length > 1) e.preventDefault();
+    }, { passive: false });
+    let lastTap = 0;
+    document.addEventListener('touchend', e => {
+      const now = Date.now();
+      if (now - lastTap <= 300) e.preventDefault();
+      lastTap = now;
+    }, { passive: false });
+    document.addEventListener('wheel', e => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    }, { passive: false });
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && ['+', '-', '=', '0'].includes(e.key)) e.preventDefault();
+    });
+
+    renderVipList();
+    renderTabs();
+    renderList();
+  </script>
+</body>
+</html>
